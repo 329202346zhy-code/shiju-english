@@ -57,4 +57,225 @@ $('aside').innerHTML=panel();save();$('footer').textContent=failed?'浏览器限
 document.addEventListener('click',e=>{let w=e.target.closest('u');if(!w)return;e.stopPropagation();clearTimeout(timer);$('.tip').textContent=w.textContent+'　'+(dict[w.textContent.toLowerCase()]||'点击英文中的虚线词即可查义');timer=setTimeout(()=>$('.tip').textContent='',3500)},true)
 document.addEventListener('keydown',e=>{if(dlg.open)return;if(e.target.matches('u,.opt')&&['Enter',' '].includes(e.key)){e.preventDefault();e.target.click()}else if(e.key==='ArrowRight')$('.foot .primary')?.click();else if(e.key==='ArrowLeft')$('.prev')?.click()})
 render()
+;(() => {
+'use strict'
+const project = 'kqerahqfkybfjzavbwhs'
+const publishable = 'sb_publishable_XTymq8DMFDAsiy2Aaq2rHQ_MRy2zygs'
+const prefix=key+'-private-'+project
+const read=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}}
+const oldSave=save, oldRender=render
+render=function(){oldRender();if(uid)status(label,message)}
+let uid=read(prefix), box={}, before={}, client, pending, running=false, againSoon=false, applying=false, generation=0
+let label=uid?'待同步':'云同步', message='', boot=true
+const css=document.createElement('style')
+css.textContent=`
+#syncBtn{color:var(--g);margin-left:auto;font-size:13px;padding:10px 4px;white-space:nowrap}
+#account label{display:block;margin:10px 0;color:#49645d;font-size:14px}
+#account input:not([type=checkbox]){display:block;width:100%;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:16px;margin-top:5px}
+#account p{font-size:14px;color:#536963;overflow-wrap:anywhere}
+#account button:disabled{opacity:.5}
+@media(max-width:590px){header .brand span{display:none}header .row{gap:4px}}
+`
+document.head.append(css)
+const button=document.createElement('button')
+button.id='syncBtn'
+$('#wrong').before(button)
+const dialog=document.createElement('dialog')
+dialog.id='account'
+document.body.append(dialog)
+function status(text,detail=''){
+  label=text;message=detail
+  button.textContent='☁ '+label
+  if(dialog.open)dialog.querySelector('[role=status]').textContent=message||label
+  if(uid)$('footer').textContent='个人进度 · '+label+(failed?'（本机存储受限）':'')
+}
+function collect(state){
+  const fields={}
+  for(const [k,v] of Object.entries(state.answers))fields['a'+k]=v
+  for(const k of state.wrong)fields['w'+k]=true
+  for(const k of Object.keys(state.seen))fields['v'+k]=true
+  fields.nav=state.tab===3?(state.last||0):state.tab
+  for(let i=0;i<3;i++)fields['p'+i]=state.pos[i]
+  return fields
+}
+function record(now,prev,map,time){
+  let changed=false
+  for(const k of new Set([...Object.keys(now),...Object.keys(prev)])){
+    if(now[k]===prev[k])continue
+    const stamp=Math.max(time,(map[k]?.[0]||0)+1)
+    map[k]=[stamp,now[k]??null]
+    changed=true
+  }
+  return changed
+}
+function combine(local,remote){
+  let dirty=false
+  for(const [k,v] of Object.entries(remote)){
+    if(!/^(nav|[awv][012]-[0-9]{1,2}|p[012])$/.test(k)||!Array.isArray(v)||!Number.isSafeInteger(v[0]))continue
+    if(!local[k]||local[k][0]<=v[0])local[k]=v
+  }
+  for(const [k,v] of Object.entries(local))if(!remote[k]||remote[k][0]<v[0])dirty=true
+  return dirty
+}
+function apply(map,follow){
+  const next={...s,pos:[...s.pos],answers:{},wrong:[],seen:{}}
+  for(const [k,[,v]] of Object.entries(map)){
+    if(v==null)continue
+    if(k==='nav'){
+      if(follow&&[0,1,2].includes(v))next.tab=next.last=v
+      continue
+    }
+    if(/^p[012]$/.test(k)){
+      let t=Number(k[1])
+      if((follow||s.tab!==t)&&Number.isInteger(v)&&v>=0&&v<bank[t].length)next.pos[t]=v
+      continue
+    }
+    if(!/^[awv][012]-[0-9]{1,2}$/.test(k))continue
+    const num=k.slice(1),question=get(num)
+    if(!question)continue
+    if(k[0]==='a'&&num[0]!=='2'&&Number.isInteger(v)&&question[1][v]!=null)next.answers[num]=v
+    if(k[0]==='w'&&num[0]!=='2'&&v===true)next.wrong.push(num)
+    if(k[0]==='v'&&num[0]==='2'&&v===true)next.seen[num]=true
+  }
+  next.wrong.sort((a,b)=>map['w'+a][0]-map['w'+b][0]||a.localeCompare(b))
+  if(next.tab===3&&!next.wrong.length)next.tab=next.last||0
+  if(follow){retry={};zh=false}
+  if(JSON.stringify(s)!==JSON.stringify(next)||follow){
+    applying=true
+    try{s=next;render()}finally{applying=false}
+  }
+  before=collect(s)
+}
+function persist(){
+  try{localStorage.setItem(prefix+uid,JSON.stringify({box,study:s.study,mix:s.mix,order:s.order}))}
+  catch{failed=true}
+}
+function queue(ms=500){
+  clearTimeout(pending)
+  pending=setTimeout(()=>sync(),ms)
+}
+save=function(){
+  if(!uid)return oldSave()
+  if(applying)return
+  let now=collect(s)
+  if(record(now,before,box,Date.now())){
+    if(now.nav!==before.nav||now['p'+now.nav]!==before['p'+now.nav])box.nav=[Math.max(Date.now(),(box.nav?.[0]||0)+1),now.nav]
+    boot=false
+    status(navigator.onLine?'待同步':'离线待传')
+    queue()
+  }
+  before=now
+  persist()
+}
+async function sdk(){
+  if(client)return client
+  if(!window.supabase){
+    await new Promise((resolve,reject)=>{
+      let script=document.createElement('script')
+      script.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.99.1'
+      const alarm=setTimeout(reject,15000)
+      script.onload=()=>{clearTimeout(alarm);resolve()};script.onerror=()=>{clearTimeout(alarm);reject()};document.head.append(script)
+    })
+  }
+  if(!client)client=window.supabase.createClient('https://'+project+'.supabase.co',publishable,
+    {auth:{storageKey:prefix+'-session',detectSessionInUrl:false}})
+  return client
+}
+async function exchange(db,changes){
+  const request=db.rpc('shiju_sync',{changes})
+  const {data,error}=await (typeof AbortSignal!=='undefined'&&AbortSignal.timeout?request.abortSignal(AbortSignal.timeout(15000)):request)
+  if(error||!data||typeof data!=='object')throw Error('无法同步，请检查网络或重新登录。')
+  return data
+}
+async function sync(follow=false){
+  if(!uid)return
+  if(navigator.onLine===false){status('离线待传','进度已暂存在本机，联网后将自动重试。');return}
+  if(running){againSoon=true;return}
+  running=true
+  const token=generation
+  status('同步中')
+  try{
+    const db=await sdk(),{data}=await db.auth.getSession()
+    if(token!==generation)return
+    if(!data.session||data.session.user.id!==uid){status('需登录','请用原账号重新登录，未上传的记录仍保留在本机。');return}
+    const remote=await exchange(db,JSON.parse(JSON.stringify(box)))
+    if(token!==generation)return
+    const dirty=combine(box,remote)
+    apply(box,(follow||boot)&&!dirty)
+    boot=false
+    persist()
+    status(dirty?'待同步':'已同步',dirty?'有新记录等待上传':'最近同步于 '+new Date().toLocaleTimeString())
+    if(dirty)againSoon=true
+  }catch{if(token===generation)status('待重试','云端暂时不可用，已保留本机记录，稍后将自动重试。')}
+  finally{running=false;if(againSoon){againSoon=false;queue()}}
+}
+async function login(e){
+  e.preventDefault()
+  const form=e.currentTarget,submit=form.querySelector('button')
+  submit.disabled=true
+  status('登录中')
+  try{
+    const db=await sdk()
+    const {data,error}=await db.auth.signInWithPassword({email:form.email.value.trim(),password:form.pass.value})
+    form.pass.value=''
+    if(error||!data.user){status('需登录','邮箱或密码错误，或账号尚未启用。');return}
+    const remote=await exchange(db,{})
+    if(uid&&uid!==data.user.id){await db.auth.signOut({scope:'local'});status('需登录','请用原账号登录。');return}
+    if(!uid){
+      const local=read(prefix+data.user.id)?.box||{}
+      combine(local,remote)
+      if(form.merge.checked){
+        const values=collect(s)
+        for(const [k,v] of Object.entries(values))if(!local[k])local[k]=[1,v]
+      }
+      localStorage.setItem(prefix,JSON.stringify(data.user.id))
+      uid=data.user.id;box=local
+    }else combine(box,remote)
+    generation++
+    apply(box,true);persist();dialog.close();await sync(true)
+  }catch{status('需登录','连接失败，请检查网络、个人账号或数据库设置。')}
+  finally{submit.disabled=false}
+}
+async function logout(){
+  if(!confirm('退出后恢复本机练习。个人缓存将从此设备移除，尚未同步的修改会丢失。确定退出？'))return
+  generation++
+  clearTimeout(pending)
+  localStorage.removeItem(prefix+uid);localStorage.removeItem(prefix)
+  uid=null
+  try{await client?.auth.signOut({scope:'local'})}catch{}
+  localStorage.removeItem(prefix+'-session')
+  location.reload()
+}
+button.onclick=()=>{
+  dialog.innerHTML=`<div class="row"><b>个人云同步</b><button class="close" aria-label="关闭">×</button></div>
+  <p role="status"></p>
+  ${uid?'<p>自动合并答案、错题和浏览记录。两台设备修改同一项时保留更新的操作。</p><div class="row"><button class="primary" id="pull">同步并继续</button><button class="link" id="out">退出登录</button></div>':''}
+  ${!uid||label==='需登录'?`<form><p>仅限站主登录。其他访客可直接在本机刷题。</p>
+  <label>邮箱<input type="email" name="email" required autocomplete="username"></label>
+  <label>密码<input type="password" name="pass" required autocomplete="current-password"></label>
+  ${uid?'':'<label><input type="checkbox" name="merge" checked> 合并本机进度，已同步的项目优先</label>'}
+  <button class="primary" type="submit">登录并同步</button></form>`:''}`
+  dialog.querySelector('.close').onclick=()=>dialog.close()
+  if(uid){$('#pull').onclick=()=>sync(true);$('#out').onclick=logout}
+  if(dialog.querySelector('form'))dialog.querySelector('form').onsubmit=login
+  dialog.showModal();status(label,message)
+}
+dialog.onclose=()=>{dialog.innerHTML=''}
+document.addEventListener('keydown',e=>{if(dialog.open)e.stopImmediatePropagation()},true)
+window.addEventListener('online',()=>queue(10))
+window.addEventListener('offline',()=>{if(uid)status('离线待传')})
+window.addEventListener('storage',e=>{
+  if(e.key===prefix)location.reload()
+  if(uid&&e.key===prefix+uid&&e.newValue&&JSON.stringify(box)!==JSON.stringify(JSON.parse(e.newValue).box)){combine(box,JSON.parse(e.newValue).box);apply(box,false);queue()}
+})
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)queue(50);else if(uid&&label==='待同步')sync()})
+setInterval(()=>{if(uid&&!document.hidden)sync()},60000)
+if(uid){
+  const cached=read(prefix+uid)||{}
+  box=cached.box||{}
+  s.order=cached.order||{};s.mix=!!cached.mix;s.study=!!cached.study
+  apply(box,true);queue(10)
+}
+status(label)
+})()
 </script></html>
